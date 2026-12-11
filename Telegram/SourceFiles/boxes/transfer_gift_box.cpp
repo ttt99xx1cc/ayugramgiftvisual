@@ -11,6 +11,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_cloud_password.h"
 #include "api/api_credits.h"
 #include "api/api_text_entities.h"
+#include "ayu/ayu_settings.h"
+#include "ayu/features/local_gifts/local_gifts.h"
+#include "ayu/features/local_gifts/local_gifts_box.h"
 #include "base/unixtime.h"
 #include "boxes/filters/edit_filter_chats_list.h" // CreatePe...tionSubtitle.
 #include "boxes/peers/replace_boost_box.h"
@@ -451,6 +454,27 @@ void TransferGift(
 		bool skipPaymentForm = false) {
 	const auto session = &window->session();
 	const auto weak = base::make_weak(window);
+	if (Ayu::LocalGifts::IsLocalGift(session, savedId)) {
+		const auto currentOwner = savedId.chat()
+			? savedId.chat()
+			: (gift->ownerId
+				? session->data().peer(gift->ownerId).get()
+				: session->user().get());
+		const auto ok = Ayu::LocalGifts::TransferLocalGift(
+			session,
+			currentOwner,
+			to,
+			savedId);
+		done(ok
+			? Payments::CheckoutResult::Paid
+			: Payments::CheckoutResult::Failed);
+		if (ok) {
+			if (const auto strong = weak.get()) {
+				Ui::ShowGiftTransferredToast(strong->uiShow(), to, *gift);
+			}
+		}
+		return;
+	}
 	auto formDone = [=](
 			Payments::CheckoutResult result,
 			const MTPUpdates *updates) {
@@ -537,6 +561,7 @@ struct ResaleGiftPurchase {
 	TextWithEntities message;
 	bool hideName = false;
 	CreditsType currency = CreditsType::Stars;
+	bool visualLocal = false;
 };
 
 struct ResaleGiftAttemptState {
@@ -567,6 +592,38 @@ void BuyResaleGift(
 		std::shared_ptr<ChatHelpers::Show> show,
 		ResaleGiftPurchase purchase,
 		Fn<void(Payments::CheckoutResult)> done) {
+	if (purchase.visualLocal) {
+		const auto isTon = (purchase.currency == CreditsType::Ton);
+		const auto price = isTon
+			? CreditsAmount(0, purchase.gift->nanoTonForResale, CreditsType::Ton)
+			: CreditsAmount(purchase.gift->starsForResale);
+		const auto res = Ayu::LocalGifts::SendVisualGift(&show->session(), {
+			.recipient = purchase.recipient,
+			.title = purchase.gift->title,
+			.modelDocument = purchase.gift->model.document,
+			.message = purchase.message,
+			.price = price,
+			.anonymous = purchase.hideName,
+			.saveToProfile = true,
+			.existingUnique = purchase.gift,
+			.sourceGiftId = purchase.gift->initialGiftId,
+			.releasedBy = purchase.gift->releasedBy,
+		});
+		if (!res.ok) {
+			show->showToast(res.error);
+			if (const auto window = show->resolveWindow()) {
+				Ayu::LocalGifts::ShowLocalBalanceBox(window, isTon);
+			}
+			done(Payments::CheckoutResult::Failed);
+			return;
+		}
+		if (const auto window = show->resolveWindow()) {
+			window->showPeerHistory(purchase.recipient);
+		}
+		ShowResaleGiftBoughtToast(show, purchase.recipient, *purchase.gift);
+		done(Payments::CheckoutResult::Paid);
+		return;
+	}
 	const auto invoice = InputInvoiceForResale(purchase);
 	const auto completed = std::make_shared<bool>(false);
 	auto paymentDone = [=](
@@ -661,6 +718,7 @@ base::weak_qptr<Ui::GenericBox> ShowBuyResaleGiftConfirm(
 		struct State {
 			ResaleGiftPurchase purchase;
 			rpl::variable<bool> ton;
+			bool visualLocal = false;
 			bool sent = false;
 		};
 		const auto state = std::make_shared<State>(State{
@@ -718,6 +776,19 @@ base::weak_qptr<Ui::GenericBox> ShowBuyResaleGiftConfirm(
 				tr::marked);
 		}) | rpl::flatten_latest();
 
+		if (AyuSettings::getInstance().localGifts()) {
+			Settings::AddButtonWithIcon(
+				box->verticalLayout(),
+				rpl::single(Ayu::LocalGifts::Tr(
+					u"\u041A\u0443\u043F\u0438\u0442\u044C \u0438 \u043E\u0442\u043F\u0440\u0430\u0432\u0438\u0442\u044C \u0432\u0438\u0437\u0443\u0430\u043B\u044C\u043D\u043E (AyuGram)"_q,
+					u"Buy & send visually (AyuGram)"_q)),
+				st::settingsButtonNoIcon
+			)->toggleOn(rpl::single(false))->toggledValue(
+			) | rpl::on_next([=](bool toggled) {
+				state->visualLocal = toggled;
+			}, box->lifetime());
+		}
+
 		auto callback = [=](Fn<void()>) {
 			if (state->sent || attempt->inFlight) {
 				return;
@@ -728,6 +799,7 @@ base::weak_qptr<Ui::GenericBox> ShowBuyResaleGiftConfirm(
 			selected.currency = state->ton.current()
 				? CreditsType::Ton
 				: CreditsType::Stars;
+			selected.visualLocal = state->visualLocal;
 			const auto weak = base::make_weak(box);
 			const auto done = [=](Payments::CheckoutResult result) {
 				attempt->inFlight = false;

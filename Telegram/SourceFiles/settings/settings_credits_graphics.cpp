@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_earn.h"
 #include "api/api_premium.h"
 #include "apiwrap.h"
+#include "ayu/features/local_gifts/local_gifts.h"
 #include "base/random.h"
 #include "base/timer_rpl.h"
 #include "base/unixtime.h"
@@ -190,6 +191,29 @@ void ToggleStarGiftSaved(
 		Data::SavedStarGiftId savedId,
 		bool save,
 		Fn<void(bool)> done = nullptr) {
+	if (Ayu::LocalGifts::IsLocalGift(&show->session(), savedId)) {
+		const auto owner = savedId.chat()
+			? savedId.chat()
+			: show->session().user().get();
+		const auto ok = Ayu::LocalGifts::ToggleSaved(
+			&show->session(),
+			owner,
+			savedId,
+			save);
+		if (const auto onstack = done) {
+			onstack(ok);
+		}
+		if (ok) {
+			show->showToast((save
+				? (savedId.chat()
+					? tr::lng_gift_display_done_channel
+					: tr::lng_gift_display_done)
+				: (savedId.chat()
+					? tr::lng_gift_display_done_hide_channel
+					: tr::lng_gift_display_done_hide))(tr::now));
+		}
+		return;
+	}
 	using Flag = MTPpayments_SaveStarGift::Flag;
 	const auto api = &show->session().api();
 	const auto channelGift = savedId.chat();
@@ -255,6 +279,27 @@ void ConvertStarGift(
 		Data::SavedStarGiftId savedId,
 		int stars,
 		Fn<void(bool)> done) {
+	if (Ayu::LocalGifts::IsLocalGift(&show->session(), savedId)) {
+		const auto owner = savedId.chat()
+			? savedId.chat()
+			: show->session().user().get();
+		const auto ok = Ayu::LocalGifts::RemoveLocalGift(
+			&show->session(),
+			owner,
+			savedId,
+			true);
+		if (ok) {
+			show->showToast((savedId.chat()
+				? tr::lng_gift_channel_got
+				: tr::lng_gift_got_stars)(
+					tr::now,
+					lt_count,
+					stars,
+					tr::rich));
+		}
+		done(ok);
+		return;
+	}
 	const auto api = &show->session().api();
 	api->request(MTPpayments_ConvertStarGift(
 		Api::InputSavedStarGiftId(savedId)
@@ -1051,6 +1096,71 @@ void FillUniqueGiftMenu(
 		SavedStarGiftMenuType type,
 		CreditsEntryBoxStyleOverrides st) {
 	const auto session = &show->session();
+	if (const auto localId = Ayu::LocalGifts::FindEntryGiftId(session, e)) {
+		const auto unique = e.uniqueGift;
+		const auto owner = localId.chat()
+			? localId.chat()
+			: (e.bareGiftOwnerId
+				? session->data().peer(PeerId(e.bareGiftOwnerId)).get()
+				: session->user().get());
+		if (e.giftPinned) {
+			menu->addAction(tr::lng_context_unpin_from_top(tr::now), [=] {
+				Ayu::LocalGifts::TogglePinned(session, owner, localId);
+			}, st.unpin ? st.unpin : &st::menuIconUnpin);
+		} else {
+			menu->addAction(tr::lng_context_pin_to_top(tr::now), [=] {
+				if (Ayu::LocalGifts::TogglePinned(session, owner, localId)) {
+					show->showToast({
+						.title = (unique
+							? tr::lng_gift_pinned_done_title(
+								tr::now,
+								lt_gift,
+								Data::UniqueGiftName(*unique))
+							: QString()),
+						.text = tr::lng_gift_pinned_done(tr::now, tr::marked),
+						.duration = Ui::Toast::kDefaultDuration * 2,
+					});
+				}
+			}, st.pin ? st.pin : &st::menuIconPin);
+		}
+		if (e.fromGiftsList) {
+			if (e.savedToProfile) {
+				menu->addAction(tr::lng_gift_menu_hide(tr::now), [=] {
+					ToggleStarGiftSaved(show, localId, false);
+				}, st.hide ? st.hide : &st::menuIconStealth);
+			} else {
+				menu->addAction(tr::lng_gift_menu_show(tr::now), [=] {
+					ToggleStarGiftSaved(show, localId, true);
+				}, st.show ? st.show : &st::menuIconShowInChat);
+			}
+		}
+		if (unique) {
+			menu->addAction(tr::lng_gift_transfer_button(tr::now), [=] {
+				if (const auto window = show->resolveWindow()) {
+					ShowTransferGiftBox(window, unique, localId);
+				}
+			}, st.transfer ? st.transfer : &st::menuIconReplace);
+		}
+		menu->addAction(Ayu::LocalGifts::Tr(
+			u"\u0423\u0434\u0430\u043B\u0438\u0442\u044C \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u044B\u0439 \u043F\u043E\u0434\u0430\u0440\u043E\u043A"_q,
+			u"Remove local gift"_q), [=] {
+			const auto refundStars = (e.credits.stars() && e.credits.whole() > 0);
+			if (Ayu::LocalGifts::RemoveLocalGift(
+					session,
+					owner,
+					localId,
+					refundStars)) {
+				show->showToast(Ayu::LocalGifts::Tr(
+					u"\u041B\u043E\u043A\u0430\u043B\u044C\u043D\u044B\u0439 \u043F\u043E\u0434\u0430\u0440\u043E\u043A \u0443\u0434\u0430\u043B\u0451\u043D"_q,
+					u"Local gift removed"_q));
+			}
+		}, &st::menuIconDeleteAttention);
+		return;
+	} else if (e.uniqueGift
+		&& ((e.uniqueGift->slug.startsWith(u"ayu-"_q)
+			|| (e.bareMsgId && IsClientMsgId(MsgId(int64(e.bareMsgId))))))) {
+		return;
+	}
 	const auto savedId = EntryToSavedStarGiftId(session, e);
 	const auto giftChannel = savedId.chat();
 	const auto canToggle = savedId
@@ -1657,7 +1767,10 @@ void GenericCreditsEntryBody(
 		? owner->peer(PeerId(e.barePeerId)).get()
 		: nullptr;
 
-	if (auto savedId = EntryToSavedStarGiftId(session, e)) {
+	const auto localGiftId = Ayu::LocalGifts::FindEntryGiftId(session, e);
+	if (auto savedId = localGiftId
+			? localGiftId
+			: EntryToSavedStarGiftId(session, e)) {
 		session->data().giftUpdates(
 		) | rpl::on_next([=](const Data::GiftUpdate &update) {
 			if (update.id == savedId
@@ -1671,7 +1784,7 @@ void GenericCreditsEntryBody(
 	if (uniqueGift) {
 		AddSkip(content, st::defaultVerticalListSkip * 2);
 
-		const auto canCraft = CanCraftGift(session, e);
+		const auto canCraft = !localGiftId && CanCraftGift(session, e);
 		const auto craft = canCraft ? [=] {
 			const auto unique = e.uniqueGift;
 			if (Ui::ShowCraftLaterError(show, unique)) {

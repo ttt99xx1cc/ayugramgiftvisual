@@ -10,6 +10,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_credits.h"
 #include "api/api_earn.h"
 #include "api/api_statistics.h"
+#include "ayu/ayu_settings.h"
+#include "ayu/features/local_gifts/local_gifts.h"
+#include "ayu/features/local_gifts/local_gifts_box.h"
 #include "base/call_delayed.h"
 #include "base/invoke_queued.h"
 #include "boxes/gift_credits_box.h"
@@ -1010,6 +1013,43 @@ void BuildCreditsButtons(
 		if (earnButton) {
 			*earnButton = earn;
 		}
+	}
+
+	builder.addButton({
+		.id = isCurrency ? u"ton/ayuLocalBalance"_q : u"stars/ayuLocalBalance"_q,
+		.title = rpl::single(Ayu::LocalGifts::Tr(
+			u"\u041F\u043E\u043F\u043E\u043B\u043D\u0438\u0442\u044C \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u044B\u0439 \u0431\u0430\u043B\u0430\u043D\u0441 (AyuGram)"_q,
+			u"Add Local Balance (AyuGram)"_q)),
+		.st = &st::settingsCreditsButton,
+		.icon = { &st::menuIconAdd },
+		.onClick = [controller, isCurrency] {
+			if (controller) {
+				Ayu::LocalGifts::ShowLocalBalanceBox(
+					controller->parentController(),
+					isCurrency);
+			}
+		},
+		.keywords = { u"local"_q, u"stars"_q, u"ton"_q, u"ayugram"_q },
+		.shown = AyuSettings::getInstance().localGiftsValue(),
+	});
+
+	if (!isCurrency) {
+		builder.addButton({
+			.id = u"stars/ayuLocalNft"_q,
+			.title = rpl::single(Ayu::LocalGifts::Tr(
+				u"\u041E\u0442\u043F\u0440\u0430\u0432\u0438\u0442\u044C NFT-\u043F\u043E\u0434\u0430\u0440\u043E\u043A (AyuGram)"_q,
+				u"Send Visual NFT Gift (AyuGram)"_q)),
+			.st = &st::settingsCreditsButton,
+			.icon = { &st::settingsButtonIconGift },
+			.onClick = [controller] {
+				if (controller) {
+					Ayu::LocalGifts::ShowLocalGiftRecipientChooser(
+						controller->parentController());
+				}
+			},
+			.keywords = { u"nft"_q, u"gift"_q, u"local"_q, u"ayugram"_q },
+			.shown = AyuSettings::getInstance().localGiftsValue(),
+		});
 	}
 }
 

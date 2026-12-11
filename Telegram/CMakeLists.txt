@@ -108,6 +108,10 @@ PRIVATE
 )
 
 set(ayugram_files
+        ayu/features/local_gifts/local_gifts.cpp
+        ayu/features/local_gifts/local_gifts.h
+        ayu/features/local_gifts/local_gifts_box.cpp
+        ayu/features/local_gifts/local_gifts_box.h
         ayu/ayu_worker.cpp
         ayu/ayu_worker.h
         ayu/ayu_url_handlers.cpp

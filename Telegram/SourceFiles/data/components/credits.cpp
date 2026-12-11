@@ -9,6 +9,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "apiwrap.h"
 #include "api/api_credits.h"
+#include "ayu/ayu_settings.h"
+#include "ayu/features/local_gifts/local_gifts.h"
 #include "data/data_user.h"
 #include "lang/lang_keys.h"
 #include "main/main_app_config.h"
@@ -24,10 +26,22 @@ constexpr auto kReloadThreshold = 60 * crl::time(1000);
 Credits::Credits(not_null<Main::Session*> session)
 : _session(session)
 , _tonBalance(CreditsAmount(0, CreditsType::Ton))
+, _effectiveTonBalance(CreditsAmount(0, CreditsType::Ton))
 , _reload([=] { load(true); }) {
+	updateLocalValues();
+	AyuSettings::getInstance().localGiftsChanges(
+	) | rpl::on_next([=] {
+		updateLocalValues();
+	}, _lifetime);
+	Ayu::LocalGifts::BalanceUpdates(_session) | rpl::on_next([=] {
+		updateLocalValues();
+	}, _lifetime);
 }
 
-Credits::~Credits() = default;
+Credits::~Credits() {
+	_lifetime.destroy();
+	Ayu::LocalGifts::ResetSessionCache(_session);
+}
 
 void Credits::apply(const MTPDupdateStarsBalance &data) {
 	apply(CreditsAmountFromTL(data.vbalance()));
@@ -83,7 +97,7 @@ rpl::producer<bool> Credits::loadedValue() const {
 }
 
 CreditsAmount Credits::balance() const {
-	return _nonLockedBalance.current();
+	return _effectiveBalance.current();
 }
 
 CreditsAmount Credits::balance(PeerId peerId) const {
@@ -99,7 +113,7 @@ CreditsAmount Credits::balanceCurrency(PeerId peerId) const {
 }
 
 rpl::producer<CreditsAmount> Credits::balanceValue() const {
-	return _nonLockedBalance.value();
+	return _effectiveBalance.value();
 }
 
 void Credits::tonLoad(bool force) {
@@ -143,17 +157,40 @@ rpl::producer<bool> Credits::tonLoadedValue() const {
 }
 
 CreditsAmount Credits::tonBalance() const {
-	return _tonBalance.current();
+	return _effectiveTonBalance.current();
 }
 
 rpl::producer<CreditsAmount> Credits::tonBalanceValue() const {
-	return _tonBalance.value();
+	return _effectiveTonBalance.value();
 }
 
 void Credits::updateNonLockedValue() {
 	_nonLockedBalance = (_balance >= _locked)
 		? (_balance - _locked)
 		: CreditsAmount();
+	updateLocalValues();
+}
+
+void Credits::updateLocalValues() {
+	const auto enabled = AyuSettings::getInstance().localGifts();
+	const auto serverStars = _nonLockedBalance.current();
+	const auto localStars = enabled
+		? Ayu::LocalGifts::LocalStars(_session)
+		: CreditsAmount(0);
+	_effectiveBalance = localStars
+		? (serverStars + localStars)
+		: serverStars;
+
+	const auto serverTon = _tonBalance.current();
+	const auto localTon = enabled
+		? Ayu::LocalGifts::LocalTon(_session)
+		: CreditsAmount(0, 0, CreditsType::Ton);
+	_effectiveTonBalance = localTon
+		? (CreditsAmount(
+			serverTon.whole(),
+			serverTon.nano(),
+			CreditsType::Ton) + localTon)
+		: serverTon;
 }
 
 void Credits::lock(CreditsAmount count) {
@@ -191,6 +228,7 @@ void Credits::invalidate() {
 void Credits::apply(CreditsAmount balance) {
 	if (balance.ton()) {
 		_tonBalance = balance;
+		updateLocalValues();
 
 		const auto was = std::exchange(_tonLastLoaded, crl::now());
 		if (!was) {

@@ -8,6 +8,8 @@
 
 #include "lang_auto.h"
 #include "ayu/ayu_settings.h"
+#include "ayu/features/local_gifts/local_gifts.h"
+#include "ayu/features/local_gifts/local_gifts_box.h"
 #include "ayu/ui/ayu_userpic.h"
 #include "ayu/ui/settings/ayu_builder.h"
 #include "ayu/ui/settings/settings_ayu_utils.h"
@@ -669,6 +671,44 @@ void BuildOther(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 		.title = tr::ayu_LocalPremium(),
 		.getter = &AyuSettings::localPremium,
 		.setter = &AyuSettings::setLocalPremium,
+	});
+	ayu.addSettingToggle({
+		.id = u"ayu/localGifts"_q,
+		.title = rpl::single(Ayu::LocalGifts::Tr(
+			u"\u041B\u043E\u043A\u0430\u043B\u044C\u043D\u044B\u0435 NFT-\u043F\u043E\u0434\u0430\u0440\u043A\u0438 \u0438 \u0431\u0430\u043B\u0430\u043D\u0441 Stars/TON"_q,
+			u"Local NFT Gifts & Stars/TON Balance"_q)),
+		.getter = &AyuSettings::localGifts,
+		.setter = &AyuSettings::setLocalGifts,
+	});
+	const auto controller = builder.controller();
+	builder.addButton({
+		.id = u"ayu/localBalance"_q,
+		.title = rpl::single(Ayu::LocalGifts::Tr(
+			u"\u041F\u043E\u043F\u043E\u043B\u043D\u0438\u0442\u044C \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u044B\u0435 Stars / TON"_q,
+			u"Add Local Stars / TON"_q)),
+		.icon = { &st::menuIconAdd },
+		.onClick = [controller] {
+			if (controller) {
+				Ayu::LocalGifts::ShowLocalBalanceBox(
+					controller->parentController(),
+					false);
+			}
+		},
+		.shown = AyuSettings::getInstance().localGiftsValue(),
+	});
+	builder.addButton({
+		.id = u"ayu/sendLocalNft"_q,
+		.title = rpl::single(Ayu::LocalGifts::Tr(
+			u"\u041E\u0442\u043F\u0440\u0430\u0432\u0438\u0442\u044C \u0432\u0438\u0437\u0443\u0430\u043B\u044C\u043D\u044B\u0439 NFT-\u043F\u043E\u0434\u0430\u0440\u043E\u043A"_q,
+			u"Send Visual NFT Gift"_q)),
+		.icon = { &st::menuIconGiftPremium },
+		.onClick = [controller] {
+			if (controller) {
+				Ayu::LocalGifts::ShowLocalGiftRecipientChooser(
+					controller->parentController());
+			}
+		},
+		.shown = AyuSettings::getInstance().localGiftsValue(),
 	});
 	ayu.addSettingToggle({
 		.id = u"ayu/disableAds"_q,

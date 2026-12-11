@@ -15,6 +15,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_peer_photo.h"
 #include "api/api_premium.h"
 #include "api/api_sensitive_content.h"
+#include "ayu/ayu_settings.h"
 #include "apiwrap.h"
 #include "base/call_delayed.h"
 #include "base/platform/base_platform_info.h"
@@ -583,8 +584,12 @@ void BuildPremiumSection(SectionBuilder &builder) {
 			showOther(CurrencyId());
 		},
 		.keywords = { u"ton"_q, u"crypto"_q, u"wallet"_q },
-		.shown = session->credits().tonBalanceValue(
-		) | rpl::map([](CreditsAmount c) { return !c.empty(); }),
+		.shown = rpl::combine(
+			session->credits().tonBalanceValue(),
+			AyuSettings::getInstance().localGiftsValue()
+		) | rpl::map([](CreditsAmount c, bool local) {
+			return local || !c.empty();
+		}),
 	});
 
 	builder.addButton({

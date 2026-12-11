@@ -53,6 +53,7 @@ public:
 
 private:
 	void updateNonLockedValue();
+	void updateLocalValues();
 
 	const not_null<Main::Session*> _session;
 
@@ -64,10 +65,12 @@ private:
 	CreditsAmount _balance;
 	CreditsAmount _locked;
 	rpl::variable<CreditsAmount> _nonLockedBalance;
+	rpl::variable<CreditsAmount> _effectiveBalance;
 	rpl::event_stream<> _loadedChanges;
 	crl::time _lastLoaded = 0;
 
 	rpl::variable<CreditsAmount> _tonBalance;
+	rpl::variable<CreditsAmount> _effectiveTonBalance;
 	rpl::event_stream<> _tonLoadedChanges;
 	crl::time _tonLastLoaded = false;
 	mtpRequestId _tonRequestId = 0;
@@ -77,6 +80,7 @@ private:
 	rpl::event_stream<PeerId> _refreshedByPeerId;
 
 	SingleQueuedInvokation _reload;
+	rpl::lifetime _lifetime;
 
 };
 

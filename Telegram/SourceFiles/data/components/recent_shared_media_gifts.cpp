@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_credits.h" // InputSavedStarGiftId
 #include "api/api_premium.h"
 #include "apiwrap.h"
+#include "ayu/features/local_gifts/local_gifts.h"
 #include "boxes/star_gift_box.h"
 #include "chat_helpers/compose/compose_show.h"
 #include "data/data_document.h"
@@ -28,6 +29,30 @@ namespace {
 constexpr auto kReloadThreshold = 60 * crl::time(1000);
 constexpr auto kMaxGifts = 3;
 constexpr auto kMaxPinnedGifts = 6;
+
+[[nodiscard]] std::vector<Data::SavedStarGift> MergeLocalGifts(
+		not_null<PeerData*> peer,
+		std::vector<Data::SavedStarGift> serverGifts,
+		bool onlyPinnedToTop) {
+	const auto maxCount = onlyPinnedToTop ? kMaxPinnedGifts : kMaxGifts;
+	auto result = std::vector<Data::SavedStarGift>();
+	result.reserve(maxCount);
+	for (auto &gift : Ayu::LocalGifts::SavedGiftsForPeer(peer, false)) {
+		if (!onlyPinnedToTop || gift.pinned) {
+			result.push_back(std::move(gift));
+			if (result.size() >= maxCount) {
+				return result;
+			}
+		}
+	}
+	for (auto &gift : serverGifts) {
+		result.push_back(std::move(gift));
+		if (result.size() >= maxCount) {
+			break;
+		}
+	}
+	return result;
+}
 
 } // namespace
 
@@ -63,14 +88,20 @@ void RecentSharedMediaGifts::request(
 		auto &entry = it->second;
 		if (entry.lastRequestTime
 			&& entry.lastRequestTime + kReloadThreshold > crl::now()) {
-			done(filterGifts(entry.gifts, onlyPinnedToTop));
+			done(MergeLocalGifts(
+				peer,
+				filterGifts(entry.gifts, onlyPinnedToTop),
+				onlyPinnedToTop));
 			return;
 		}
 		if (entry.requestId) {
 			entry.pendingCallbacks.push_back([=] {
 				const auto it = _recent.find(peer->id);
 				if (it != _recent.end()) {
-					done(filterGifts(it->second.gifts, onlyPinnedToTop));
+					done(MergeLocalGifts(
+						peer,
+						filterGifts(it->second.gifts, onlyPinnedToTop),
+						onlyPinnedToTop));
 				}
 			});
 			return;
@@ -100,7 +131,20 @@ void RecentSharedMediaGifts::request(
 			}
 		}
 
-		done(filterGifts(entry.gifts, onlyPinnedToTop));
+		done(MergeLocalGifts(
+			peer,
+			filterGifts(entry.gifts, onlyPinnedToTop),
+			onlyPinnedToTop));
+		for (const auto &callback : entry.pendingCallbacks) {
+			callback();
+		}
+		entry.pendingCallbacks.clear();
+	}).fail([=] {
+		auto &entry = _recent[peer->id];
+		entry.lastRequestTime = crl::now();
+		entry.requestId = 0;
+		entry.gifts.clear();
+		done(MergeLocalGifts(peer, {}, onlyPinnedToTop));
 		for (const auto &callback : entry.pendingCallbacks) {
 			callback();
 		}
@@ -159,6 +203,21 @@ void RecentSharedMediaGifts::togglePinned(
 		bool pinned,
 		std::shared_ptr<Data::UniqueGift> uniqueData,
 		std::shared_ptr<Data::UniqueGift> replacingData) {
+	if (Ayu::LocalGifts::IsLocalGift(_session, manageId)) {
+		if (Ayu::LocalGifts::TogglePinned(_session, peer, manageId) && pinned) {
+			show->showToast({
+				.title = (uniqueData
+					? tr::lng_gift_pinned_done_title(
+						tr::now,
+						lt_gift,
+						Data::UniqueGiftName(*uniqueData))
+					: QString()),
+				.text = tr::lng_gift_pinned_done(tr::now, tr::marked),
+				.duration = Ui::Toast::kDefaultDuration * 2,
+			});
+		}
+		return;
+	}
 	const auto performToggle = [=](const std::vector<SavedStarGift> &gifts) {
 		const auto limit = _session->appConfig().pinnedGiftsLimit();
 		auto manageIds = std::vector<Data::SavedStarGiftId>();

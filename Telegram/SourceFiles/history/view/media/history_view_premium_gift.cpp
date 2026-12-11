@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "apiwrap.h"
 #include "api/api_credits.h" // InputSavedStarGiftId
 #include "api/api_premium.h"
+#include "ayu/features/local_gifts/local_gifts.h"
 #include "base/unixtime.h"
 #include "boxes/gift_premium_box.h" // ResolveGiftCode
 #include "boxes/star_gift_box.h" // GiftReleasedByHandler
@@ -541,6 +542,22 @@ ClickHandlerPtr OpenStarGiftLink(not_null<HistoryItem*> item) {
 		};
 		if (!openInsteadId) {
 			quick(controller);
+			return;
+		} else if (Ayu::LocalGifts::IsLocalGift(&controller->session(), openInsteadId)) {
+			const auto item = controller->session().data().message(itemId);
+			const auto owner = openInsteadId.chat()
+				? openInsteadId.chat()
+				: item
+				? item->history()->peer.get()
+				: controller->session().user().get();
+			if (auto g = Ayu::LocalGifts::FindSavedGift(
+					&controller->session(),
+					owner,
+					openInsteadId)) {
+				Settings::ShowSavedStarGiftBox(controller, owner, *g);
+			} else {
+				quick(controller);
+			}
 			return;
 		} else if (*requesting) {
 			return;

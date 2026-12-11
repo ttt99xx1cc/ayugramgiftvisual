@@ -14,6 +14,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_global_privacy.h"
 #include "api/api_premium.h"
 #include "api/api_text_entities.h"
+#include "ayu/ayu_settings.h"
+#include "ayu/features/local_gifts/local_gifts.h"
+#include "ayu/features/local_gifts/local_gifts_box.h"
 #include "base/event_filter.h"
 #include "base/qt_signal_producer.h"
 #include "base/random.h"
@@ -1790,6 +1793,21 @@ void GiftBox(
 		2.);
 	AddSkip(content);
 	AddSkip(box->verticalLayout());
+
+	if (AyuSettings::getInstance().localGifts()) {
+		content->add(
+			object_ptr<Ui::RoundButton>(
+				content,
+				rpl::single(Ayu::LocalGifts::Tr(
+					u"\u041E\u0442\u043F\u0440\u0430\u0432\u0438\u0442\u044C \u0432\u0438\u0437\u0443\u0430\u043B\u044C\u043D\u044B\u0439 NFT (AyuGram)"_q,
+					u"Send Visual NFT (AyuGram)"_q)),
+				st::defaultActiveButton),
+			st::boxRowPadding
+		)->setClickedCallback([=] {
+			Ayu::LocalGifts::ShowLocalNftSendBox(window, peer);
+		});
+		AddSkip(content);
+	}
 
 	const auto starsClickHandlerFilter = [=](const auto &...) {
 		window->showSettings(Settings::CreditsId());
@@ -5009,6 +5027,7 @@ void SendGiftBox(
 		std::shared_ptr<Data::DocumentMedia> media;
 		rpl::variable<Data::GiftAuctionState> auction;
 		bool submitting = false;
+		bool visualLocal = false;
 	};
 	const auto state = box->lifetime().make_state<State>();
 	if (auctionState) {
@@ -5121,6 +5140,19 @@ void SendGiftBox(
 			now.anonymous = toggled;
 			state->details = std::move(now);
 		}, container->lifetime());
+		if (AyuSettings::getInstance().localGifts() && !auction) {
+			container->add(
+				object_ptr<SettingsButton>(
+					container,
+					rpl::single(Ayu::LocalGifts::Tr(
+						u"\u041E\u0442\u043F\u0440\u0430\u0432\u0438\u0442\u044C \u0432\u0438\u0437\u0443\u0430\u043B\u044C\u043D\u043E \u043A\u0430\u043A NFT (AyuGram)"_q,
+						u"Send visually as NFT (AyuGram)"_q)),
+					st::settingsButtonNoIcon)
+			)->toggleOn(rpl::single(false))->toggledValue(
+			) | rpl::on_next([=](bool toggled) {
+				state->visualLocal = toggled;
+			}, container->lifetime());
+		}
 		AddSkip(container);
 	}
 	v::match(descriptor, [&](const GiftTypePremium &data) {
@@ -5197,6 +5229,43 @@ void SendGiftBox(
 		}
 		state->submitting = true;
 		auto details = state->details.current();
+		if (state->visualLocal && stars && !auction) {
+			const auto &presets = Ayu::LocalGifts::BackdropPresets();
+			const auto title = !stars->info.resellTitle.isEmpty()
+				? stars->info.resellTitle
+				: Ayu::LocalGifts::Tr(
+					u"\u041A\u043E\u043B\u043B\u0435\u043A\u0446\u0438\u043E\u043D\u043D\u044B\u0439 \u043F\u043E\u0434\u0430\u0440\u043E\u043A"_q,
+					u"Collectible Gift"_q);
+			const auto res = Ayu::LocalGifts::SendVisualGift(session, {
+				.recipient = peer,
+				.title = title,
+				.modelDocument = stars->info.document,
+				.backdrop = presets.front(),
+				.rarity = Data::UniqueGiftRarity::Rare,
+				.message = details.text,
+				.price = CreditsAmount(stars->info.stars),
+				.anonymous = details.anonymous,
+				.saveToProfile = true,
+				.existingUnique = stars->info.unique,
+				.sourceGiftId = stars->info.id,
+				.releasedBy = stars->info.releasedBy,
+				.limitedCount = stars->info.limitedCount,
+				.limitedLeft = stars->info.limitedLeft,
+			});
+			state->submitting = false;
+			if (!res.ok) {
+				window->showToast(res.error);
+				Ayu::LocalGifts::ShowLocalBalanceBox(window, false);
+				return;
+			}
+			Ui::StartFireworks(box->parentWidget());
+			box->closeBox();
+			window->showPeerHistory(peer);
+			window->showToast(Ayu::LocalGifts::Tr(
+				u"NFT-\u043F\u043E\u0434\u0430\u0440\u043E\u043A \u043E\u0442\u043F\u0440\u0430\u0432\u043B\u0435\u043D \u0432\u0438\u0437\u0443\u0430\u043B\u044C\u043D\u043E"_q,
+				u"Visual NFT gift sent"_q));
+			return;
+		}
 		if (!state->messageAllowed.current()) {
 			details.text = {};
 		}

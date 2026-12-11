@@ -1,0 +1,206 @@
+name: Build AyuGram Desktop (Windows x64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: Build configuration
+        required: true
+        default: Release
+        type: choice
+        options:
+          - Release
+          - Debug
+      api_id:
+        description: Telegram API ID
+        required: false
+        default: "2040"
+        type: string
+      api_hash:
+        description: Telegram API Hash
+        required: false
+        default: "b18441a1ff607e10a989891a5462e627"
+        type: string
+  push:
+    branches:
+      - dev
+      - main
+
+jobs:
+  build-win64:
+    name: Windows x64 (${{ inputs.configuration || 'Release' }})
+    runs-on: windows-2025
+    timeout-minutes: 360
+
+    env:
+      CONFIG: ${{ inputs.configuration || 'Release' }}
+      API_ID: ${{ secrets.TDESKTOP_API_ID || inputs.api_id || '2040' }}
+      API_HASH: ${{ secrets.TDESKTOP_API_HASH || inputs.api_hash || 'b18441a1ff607e10a989891a5462e627' }}
+      BUILD_ROOT: D:\TBuild
+
+    steps:
+      - name: Check runner disk space and free unused toolcaches
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'SilentlyContinue'
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='FreeGB';e={[math]::Round($_.Free/1GB,2)}}
+          $dFree = (Get-PSDrive D -ErrorAction SilentlyContinue).Free / 1GB
+          if (-not $dFree -or $dFree -lt 25) {
+            "BUILD_ROOT=C:\TBuild" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+          foreach ($dir in @('C:\Android', 'C:\Strawberry', 'C:\hostedtoolcache\windows\go', 'C:\ProgramData\chocolatey\lib')) {
+            if (Test-Path $dir) {
+              Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='FreeGB';e={[math]::Round($_.Free/1GB,2)}}
+
+      - name: Setup Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          path: tdesktop
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Compute dependencies cache key
+        id: deps-key
+        shell: pwsh
+        run: |
+          $h1 = (Get-FileHash "$env:GITHUB_WORKSPACE\tdesktop\Telegram\build\prepare\prepare.py" -Algorithm SHA256).Hash.Substring(0, 16)
+          $h2 = (Get-FileHash "$env:GITHUB_WORKSPACE\tdesktop\Telegram\build\qt_version.py" -Algorithm SHA256).Hash.Substring(0, 16)
+          "key=ayugram-win64-libs-$h1-$h2" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Restore prepared dependencies cache
+        id: cache-deps
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ env.BUILD_ROOT }}\Libraries\win64
+            ${{ env.BUILD_ROOT }}\ThirdParty
+          key: ${{ steps.deps-key.outputs.key }}
+          restore-keys: |
+            ayugram-win64-libs-
+
+      - name: Move workspace under BuildRoot
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:BUILD_ROOT\ThirdParty", "$env:BUILD_ROOT\Libraries" | Out-Null
+          $target = "$env:BUILD_ROOT\tdesktop"
+          if (Test-Path $target) {
+            Remove-Item $target -Recurse -Force
+          }
+          Move-Item -Path "$env:GITHUB_WORKSPACE\tdesktop" -Destination $target
+          Write-Host "Repo placed at $target"
+
+      - name: Locate Visual Studio toolchain and prepare dependencies
+        shell: cmd
+        run: |
+          setlocal enabledelayedexpansion
+          set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+          for /f "usebackq tokens=*" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
+          if not defined VSINSTALL (
+            echo Visual Studio C++ build tools not found!
+            exit /b 1
+          )
+          echo Using Visual Studio: !VSINSTALL!
+          set "VCVARS=!VSINSTALL!\VC\Auxiliary\Build\vcvars64.bat"
+          dir /b "!VSINSTALL!\VC\Tools\MSVC\14.44*" >nul 2>&1
+          if errorlevel 1 (
+            call "!VCVARS!"
+          ) else (
+            call "!VCVARS!" -vcvars_ver=14.44
+          )
+          if errorlevel 1 exit /b 1
+
+          cd /d "%BUILD_ROOT%"
+          call "%BUILD_ROOT%\tdesktop\Telegram\build\prepare\win.bat" silent
+          if errorlevel 1 exit /b 1
+
+      - name: Patch cmake for parallel Windows PDB builds
+        shell: pwsh
+        run: |
+          $cmakeDir = "$env:BUILD_ROOT\tdesktop\cmake"
+          $opt = Join-Path $cmakeDir "options_win.cmake"
+          if (Test-Path $opt) {
+            $c = Get-Content $opt -Raw
+            if ($c -notmatch '/FS') {
+              $c = $c -replace '(\s+/MP[^\r\n]*)', "`$1`r`n        /FS"
+              Set-Content -Path $opt -Value $c -NoNewline
+            }
+          }
+          $vars = Join-Path $cmakeDir "variables.cmake"
+          if (Test-Path $vars) {
+            $c = Get-Content $vars -Raw
+            $oldLine = '"$<$<CONFIG:Debug>:ProgramDatabase>$<$<NOT:$<CONFIG:Debug>>:Embedded>"'
+            $newLine = '"$<$<CONFIG:Debug,RelWithDebInfo>:ProgramDatabase>$<$<CONFIG:Release,MinSizeRel>:Embedded>"'
+            if ($c.Contains($oldLine)) {
+              $c = $c.Replace($oldLine, $newLine)
+              Set-Content -Path $vars -Value $c -NoNewline
+            }
+          }
+
+      - name: Configure and build AyuGram Desktop
+        shell: cmd
+        run: |
+          setlocal enabledelayedexpansion
+          set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+          for /f "usebackq tokens=*" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
+          set "VCVARS=!VSINSTALL!\VC\Auxiliary\Build\vcvars64.bat"
+          dir /b "!VSINSTALL!\VC\Tools\MSVC\14.44*" >nul 2>&1
+          if errorlevel 1 (
+            call "!VCVARS!"
+          ) else (
+            call "!VCVARS!" -vcvars_ver=14.44
+          )
+          if errorlevel 1 exit /b 1
+
+          cd /d "%BUILD_ROOT%\tdesktop\Telegram"
+          call configure.bat x64 -D TDESKTOP_API_ID=%API_ID% -D TDESKTOP_API_HASH=%API_HASH%
+          if errorlevel 1 exit /b 1
+
+          set "SLN=%BUILD_ROOT%\tdesktop\out\Telegram.slnx"
+          if not exist "!SLN!" set "SLN=%BUILD_ROOT%\tdesktop\out\Telegram.sln"
+          msbuild "!SLN!" /t:Telegram /p:Configuration=%CONFIG% /p:Platform=x64 /m /nologo /v:minimal
+          if errorlevel 1 exit /b 1
+
+      - name: Save dependencies cache
+        if: always() && steps.cache-deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ env.BUILD_ROOT }}\Libraries\win64
+            ${{ env.BUILD_ROOT }}\ThirdParty
+          key: ${{ steps.deps-key.outputs.key }}
+
+      - name: Stage release files
+        shell: pwsh
+        run: |
+          $outDir = "$env:BUILD_ROOT\tdesktop\out\$env:CONFIG"
+          $distDir = "$env:GITHUB_WORKSPACE\dist"
+          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+          $exe = Join-Path $outDir "AyuGram.exe"
+          if (-not (Test-Path $exe)) {
+            throw "Built AyuGram.exe not found in $outDir"
+          }
+          Copy-Item $exe $distDir -Force
+          $updater = Join-Path $outDir "Updater.exe"
+          if (Test-Path $updater) {
+            Copy-Item $updater $distDir -Force
+          }
+          $modules = Join-Path $outDir "modules"
+          if (Test-Path $modules) {
+            Copy-Item $modules $distDir -Recurse -Force
+          }
+          Get-ChildItem $distDir -Recurse | Select-Object FullName, Length
+
+      - name: Upload built AyuGram artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AyuGram-Windows-x64-${{ env.CONFIG }}
+          path: ${{ github.workspace }}\dist
+          retention-days: 30

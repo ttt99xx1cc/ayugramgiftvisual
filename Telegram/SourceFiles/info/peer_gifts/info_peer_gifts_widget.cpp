@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_hash.h"
 #include "api/api_premium.h"
 #include "apiwrap.h"
+#include "ayu/features/local_gifts/local_gifts.h"
 #include "boxes/share_box.h"
 #include "boxes/star_gift_box.h"
 #include "core/ui_integration.h"
@@ -456,6 +457,46 @@ void InnerWidget::subscribeToUpdates() {
 			}
 		};
 	}, lifetime());
+
+	Ayu::LocalGifts::GiftUpdates(&_peer->session()) | rpl::on_next([=](
+			const Ayu::LocalGifts::GiftUpdateEvent &update) {
+		if (update.peerId != _peer->id || !update.manageId) {
+			return;
+		}
+		if (ranges::contains(_all.list, update.manageId, [](const Entry &e) {
+				return e.gift.manageId;
+			})) {
+			return;
+		}
+		auto added = Ayu::LocalGifts::FindSavedGift(
+			&_peer->session(),
+			_peer,
+			update.manageId);
+		if (!added) {
+			return;
+		}
+		const auto filter = _all.filter;
+		if (filter.skipUnique
+			|| (filter.skipSaved && !added->hidden)
+			|| (filter.skipUnsaved && added->hidden)
+			|| (added->hidden && !_peer->isSelf() && !_peer->canManageGifts())) {
+			return;
+		}
+		auto desc = DescriptorForGift(_peer, *added);
+		_all.list.insert(begin(_all.list), {
+			.gift = std::move(*added),
+			.descriptor = std::move(desc),
+		});
+		++_all.total;
+		if (_entries == &_all) {
+			for (auto &view : _views) {
+				view.index = -1;
+				view.manageId = {};
+			}
+			refreshButtons();
+			refreshAbout();
+		}
+	}, lifetime());
 }
 
 void InnerWidget::applyUpdateTo(
@@ -683,8 +724,36 @@ void InnerWidget::loadMore() {
 	}).fail([=] {
 		_loadMoreRequestId = 0;
 		_collectionsLoadedCallback = nullptr;
-		_entries->filter = _descriptor.current().filter;
+		const auto descriptor = _descriptor.current();
+		const auto filter = descriptor.filter;
+		if (_entries->filter != filter) {
+			_entries->filter = filter;
+			_list->clear();
+		}
+		if (!descriptor.collectionId) {
+			for (auto &local : Ayu::LocalGifts::SavedGiftsForPeer(_peer, true)) {
+				if (filter.skipUnique
+					|| (filter.skipSaved && !local.hidden)
+					|| (filter.skipUnsaved && local.hidden)
+					|| (local.hidden && !_peer->isSelf() && !_peer->canManageGifts())) {
+					continue;
+				}
+				if (ranges::contains(*_list, local.manageId, [](const Entry &e) {
+						return e.gift.manageId;
+					})) {
+					continue;
+				}
+				auto desc = DescriptorForGift(_peer, local);
+				_list->push_back({
+					.gift = std::move(local),
+					.descriptor = std::move(desc),
+				});
+			}
+		}
 		_entries->allLoaded = true;
+		_entries->total = _entries->list.size();
+		refreshButtons();
+		refreshAbout();
 	}).send();
 }
 
@@ -703,12 +772,34 @@ void InnerWidget::loaded(const MTPpayments_SavedStarGifts &result) {
 	}
 	const auto descriptor = _descriptor.current();
 	const auto filter = descriptor.filter;
-	if (!filter.skipsSomething()) {
-		_entries->total = data.vcount().v;
-	}
 	if (_entries->filter != filter) {
 		_entries->filter = filter;
 		_list->clear();
+	}
+	auto localTotal = 0;
+	if (!descriptor.collectionId) {
+		for (auto &local : Ayu::LocalGifts::SavedGiftsForPeer(_peer, true)) {
+			if (filter.skipUnique
+				|| (filter.skipSaved && !local.hidden)
+				|| (filter.skipUnsaved && local.hidden)
+				|| (local.hidden && !_peer->isSelf() && !_peer->canManageGifts())) {
+				continue;
+			}
+			++localTotal;
+			if (ranges::contains(*_list, local.manageId, [](const Entry &e) {
+					return e.gift.manageId;
+				})) {
+				continue;
+			}
+			auto desc = DescriptorForGift(_peer, local);
+			_list->push_back({
+				.gift = std::move(local),
+				.descriptor = std::move(desc),
+			});
+		}
+	}
+	if (!filter.skipsSomething()) {
+		_entries->total = data.vcount().v + localTotal;
 	}
 	_list->reserve(_list->size() + data.vgifts().v.size());
 

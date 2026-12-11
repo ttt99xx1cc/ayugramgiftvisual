@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_peer.h"
 
 #include "api/api_sensitive_content.h"
+#include "ayu/features/local_gifts/local_gifts.h"
 #include "data/data_user.h"
 #include "data/data_chat.h"
 #include "data/data_chat_participant_status.h"
@@ -2048,12 +2049,14 @@ void PeerData::setStoriesState(StoriesState state) {
 }
 
 int PeerData::peerGiftsCount() const {
+	const auto local = Ayu::LocalGifts::VisibleCountForPeer(
+		const_cast<PeerData*>(this));
 	if (const auto user = asUser()) {
-		return user->peerGiftsCount();
+		return user->peerGiftsCount() + local;
 	} else if (const auto channel = asChannel()) {
-		return channel->peerGiftsCount();
+		return channel->peerGiftsCount() + local;
 	}
-	return 0;
+	return local;
 }
 
 void PeerData::setMainProfileTab(Data::ProfileTab tab) {

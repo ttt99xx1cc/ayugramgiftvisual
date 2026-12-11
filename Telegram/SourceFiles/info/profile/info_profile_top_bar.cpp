@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_peer_photo.h"
 #include "api/api_user_privacy.h"
 #include "apiwrap.h"
+#include "ayu/features/local_gifts/local_gifts.h"
 #include "base/call_delayed.h"
 #include "base/timer_rpl.h"
 #include "base/timer.h"
@@ -602,6 +603,10 @@ TopBar::TopBar(
 				}
 			}
 			return false;
+		}) | rpl::to_empty,
+		Ayu::LocalGifts::GiftUpdates(&_peer->session()) | rpl::filter([=](
+				const Ayu::LocalGifts::GiftUpdateEvent &update) {
+			return update.peerId == _peer->id;
 		}) | rpl::to_empty,
 		_peer->session().changes().peerFlagsValue(
 			_peer,
